@@ -24,3 +24,32 @@ Farlight Survey, built for the make.fun best space exploration game bounty
   frame, so labels never fight the prompt bar.
 - The discovery card owns the bottom band while it is up; the prompt line
   waits underneath it instead of overlapping.
+
+## v2 fixes (comparison review)
+
+- End screens stand alone over the dimmed world; the HUD, mission strip,
+  log and minimap no longer peek half-cut around the debrief panel.
+- The world is clipped below the HUD bands and objects fade in over their
+  last half-radius at frame edges, so no torn planet or rock fragment
+  clings under the strip.
+- Docking opens only after the first scan. The ship spawns inside dock
+  range, and a held scan key used to end the run seconds after launch;
+  the spawn prompt now invites flight instead.
+- An empty tank no longer fails the run on the spot. Thrust stops, but
+  momentum carries the ship; the run ends only when the drift dies below
+  40 units a second, so a fast coast can still reach a cache or Homeport.
+  Oxygen still bounds the drift.
+- The ship is drawn larger with a soft pulsing glow ring and a short-lived
+  name tag, so the eye finds it before any planet.
+- Space and E confirm on non-play screens (the scan branch used to swallow
+  Space before the confirm branch saw it).
+- The Samples bar fills against the sector's true sample total.
+- The log panel carries a ten-planet checklist under the entries.
+- The discovery card picks the berth with the most clearance from the
+  planet it celebrates, the ship and revealed caches, instead of always
+  sitting on the planet's lower half.
+- Course clicks are swallowed only by the panels actually drawn (HUD
+  bands, log panel, minimap); open space below the log panel stays
+  clickable.
+- Scan progress no longer carries between planets, and a failed run no
+  longer overwrites the best score.

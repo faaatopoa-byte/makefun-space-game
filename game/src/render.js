@@ -353,16 +353,42 @@ export function createRenderer(canvas) {
     }
   }
 
+  /**
+   * How solid a world object is near the frame edges. Objects fade in over
+   * the last half-radius as they enter, so a planet or rock crossing behind
+   * the HUD or a frame edge never leaves a hard torn fragment clinging to
+   * the panel, and never pops in at full strength either.
+   */
+  function edgeFade(sx, sy, r) {
+    const worldTop = LAYOUT.hudHeight + LAYOUT.stripHeight;
+    const band = r * 0.85;
+    const left = (sx + r * 0.35) / band;
+    const right = (VIEW.width - sx + r * 0.35) / band;
+    // The top fade runs over a wider band: the HUD is a panel the world
+    // slides behind, so objects settle to full strength only once they are
+    // clearly clear of the strip.
+    const top = (sy - worldTop + r * 0.35) / (r * 1.5);
+    const bottom = (VIEW.height - sy + r * 0.35) / band;
+    const linear = Math.max(0, Math.min(1, left, right, top, bottom));
+    // A gentle power curve keeps entering objects fainter for longer, so
+    // the last visible sliver is a whisper rather than a torn edge.
+    return Math.pow(linear, 1.4);
+  }
+
   function drawPlanet(mission, planet, cam, time) {
     const sx = planet.x - cam.x;
     const sy = planet.y - cam.y;
     const r = planet.radius;
     if (sx < -r * 2.4 || sy < -r * 2.4 || sx > VIEW.width + r * 2.4 || sy > VIEW.height + r * 2.4) return;
+    const fade = edgeFade(sx, sy, r);
+    if (fade < 0.02) return;
     const shipDist = mission.distanceTo(planet.x, planet.y);
+    const centreInFrame = sx >= 0 && sx <= VIEW.width && sy >= LAYOUT.hudHeight + LAYOUT.stripHeight && sy <= VIEW.height;
 
     if (!planet.revealed) {
       // Nebula planets stay hidden until sensors get close; others show a dim "?".
       if (planet.nebula && shipDist > SCAN.nebulaSensorRange * 1.8) return;
+      ctx.globalAlpha = fade;
       ctx.fillStyle = 'rgba(120, 140, 160, 0.20)';
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -374,15 +400,16 @@ export function createRenderer(canvas) {
       ctx.stroke();
       ctx.setLineDash([]);
       text('?', sx, sy + 11, 30, PALETTE.muted, 'center', 700);
-      labelPill('uncharted', sx, sy + r + 26, 13, PALETTE.muted, 500);
+      ctx.globalAlpha = 1;
+      if (centreInFrame) labelPill('uncharted', sx, sy + r + 26, 13, PALETTE.muted, 500);
       return;
     }
 
-    ctx.globalAlpha = 0.35 + 0.65 * planet.revealFade;
+    ctx.globalAlpha = (0.35 + 0.65 * planet.revealFade) * fade;
     drawPlanetBody(planet, sx, sy, time);
     ctx.globalAlpha = 1;
 
-    const isTarget = mission.state.target && mission.state.target.kind === 'planet' && mission.state.target.ref === planet;
+    const isTarget = centreInFrame && mission.state.target && mission.state.target.kind === 'planet' && mission.state.target.ref === planet;
     if (isTarget) {
       ctx.strokeStyle = PALETTE.amber;
       ctx.lineWidth = 2;
@@ -396,7 +423,7 @@ export function createRenderer(canvas) {
       ctx.stroke();
     }
 
-    if (planet.scanned) {
+    if (planet.scanned && centreInFrame) {
       ctx.fillStyle = PALETTE.good;
       ctx.beginPath();
       ctx.arc(sx + r * 0.72, sy - r * 0.72, 10, 0, Math.PI * 2);
@@ -414,17 +441,21 @@ export function createRenderer(canvas) {
     // the frame, so text never collides with the prompt bar or the frame edge.
     // A planet whose centre is well off-frame, behind the HUD bands, or hard
     // against a frame edge gets no label: a floating name with no planet
-    // under it reads as a bug.
+    // under it reads as a bug. Label text keeps a 20px-plus gap from the
+    // planet's edge, and the pill centre is clamped clear of the log panel
+    // so a name is never half-cut by the panel.
     const labelVisible = sx >= 24 && sx <= VIEW.width - 24 && sy >= LAYOUT.hudHeight + LAYOUT.stripHeight - r * 0.4 && sy <= VIEW.height - 6;
     if (!labelVisible) return;
+    if (sx < LAYOUT.minimapX + LAYOUT.minimapWidth + 20 && sy > LAYOUT.minimapY - 60) return;
     const sub = planet.scanned ? 'scanned' : `${planet.samples} samples`;
     const subColor = planet.scanned ? PALETTE.good : PALETTE.samples;
-    if (sy + r + 62 <= 560) {
-      labelPill(planet.name, sx, sy + r + 28, 17, PALETTE.text, 700);
-      labelPill(sub, sx, sy + r + 52, 12.5, subColor, 600);
+    const labelCx = Math.min(sx, LAYOUT.logX - 76);
+    if (sy + r + 72 <= 560) {
+      labelPill(planet.name, labelCx, sy + r + 38, 17, PALETTE.text, 700);
+      labelPill(sub, labelCx, sy + r + 62, 12.5, subColor, 600);
     } else {
-      labelPill(planet.name, sx, sy - r - 14, 17, PALETTE.text, 700);
-      labelPill(sub, sx, sy - r - 38, 12.5, subColor, 600);
+      labelPill(planet.name, labelCx, sy - r - 24, 17, PALETTE.text, 700);
+      labelPill(sub, labelCx, sy - r - 54, 12.5, subColor, 600);
     }
   }
 
@@ -481,8 +512,24 @@ export function createRenderer(canvas) {
       ctx.arc(sx, sy, home.radius + 12, -Math.PI / 2, -Math.PI / 2 + mission.state.dockProgress * Math.PI * 2);
       ctx.stroke();
     }
-    labelPill('Homeport', sx, sy + home.radius + 30, 16, PALETTE.homeport, 700);
-    labelPill('dock here to finish', sx, sy + home.radius + 54, 12, PALETTE.muted, 500);
+    // Labels only while the station itself is in frame, so a name never
+    // floats under the HUD with no station attached to it. They sit below
+    // the station, or above it when the space below belongs to the minimap
+    // or the prompt bar (the spawn view puts Homeport right over the
+    // minimap's top corner, where below-labels would be half-cut).
+    if (sx >= 0 && sx <= VIEW.width && sy >= LAYOUT.hudHeight + LAYOUT.stripHeight && sy <= VIEW.height) {
+      const belowBottom = sy + home.radius + 74;
+      const belowClear =
+        belowBottom <= VIEW.height - 66 &&
+        (belowBottom <= LAYOUT.minimapY - 20 || sx >= LAYOUT.minimapX + LAYOUT.minimapWidth + 90);
+      if (belowClear) {
+        labelPill('Homeport', sx, sy + home.radius + 42, 16, PALETTE.homeport, 700);
+        labelPill('dock here to finish', sx, sy + home.radius + 66, 12, PALETTE.muted, 500);
+      } else {
+        labelPill('Homeport', sx, sy - home.radius - 24, 16, PALETTE.homeport, 700);
+        labelPill('dock here to finish', sx, sy - home.radius - 54, 12, PALETTE.muted, 500);
+      }
+    }
   }
 
   function drawCache(cache, cam, time) {
@@ -501,7 +548,9 @@ export function createRenderer(canvas) {
     ctx.fillStyle = '#0b2b16';
     ctx.fillRect(sx - 8, sy - 3 + bob, 16, 3);
     ctx.fillRect(sx - 3, sy - 14 + bob, 6, 4);
-    labelPill(`Fuel cache +${RESOURCES.cacheFuel}`, sx, sy + 40, 13, PALETTE.cache, 700);
+    if (sx >= 0 && sx <= VIEW.width && sy >= LAYOUT.hudHeight + LAYOUT.stripHeight && sy <= VIEW.height) {
+      labelPill(`Fuel cache +${RESOURCES.cacheFuel}`, sx, sy + 54, 13, PALETTE.cache, 700);
+    }
   }
 
   function drawAsteroids(sector, cam) {
@@ -509,6 +558,9 @@ export function createRenderer(canvas) {
       const sx = rock.x - cam.x;
       const sy = rock.y - cam.y;
       if (sx < -40 || sy < -40 || sx > VIEW.width + 40 || sy > VIEW.height + 40) continue;
+      const fade = edgeFade(sx, sy, rock.radius);
+      if (fade < 0.02) continue;
+      ctx.globalAlpha = fade;
       const base = Math.round(92 * rock.shade);
       ctx.fillStyle = `rgb(${base}, ${base + 6}, ${base + 14})`;
       ctx.beginPath();
@@ -528,6 +580,7 @@ export function createRenderer(canvas) {
       ctx.beginPath();
       ctx.arc(sx + rock.radius * 0.2, sy + rock.radius * 0.15, rock.radius * 0.28, 0, Math.PI * 2);
       ctx.fill();
+      ctx.globalAlpha = 1;
     }
   }
 
@@ -571,8 +624,10 @@ export function createRenderer(canvas) {
     const dx = ex - sx;
     const dy = ey - sy;
     const len = Math.hypot(dx, dy) || 1;
-    const lx = sx + dx * 0.25 + (dy / len) * 30;
-    const ly = sy + dy * 0.25 + (-dx / len) * 30;
+    // Clamped into the play area so the pill is never half-clipped by the
+    // HUD bands or a frame edge when the route runs along the top.
+    const lx = Math.max(96, Math.min(VIEW.width - 96, sx + dx * 0.25 + (dy / len) * 30));
+    const ly = Math.max(LAYOUT.hudHeight + LAYOUT.stripHeight + 26, Math.min(VIEW.height - 16, sy + dy * 0.25 + (-dx / len) * 30));
     labelPill(`${name} · est. fuel ${est}`, lx, ly, 14, PALETTE.amber, 700);
   }
 
@@ -603,9 +658,29 @@ export function createRenderer(canvas) {
 
     const sx = ship.x - cam.x;
     const sy = ship.y - cam.y;
+    // A soft pulsing glow ring marks the ship as the hero of the frame: the
+    // eye should land on it before any planet. The ring stays translucent
+    // and clear of the planet labels, which sit on their own pills.
+    const glowR = 34 + Math.sin(time * 3.1) * 4;
+    const glow = ctx.createRadialGradient(sx, sy, 4, sx, sy, glowR);
+    glow.addColorStop(0, 'rgba(127, 231, 255, 0.20)');
+    glow.addColorStop(0.65, 'rgba(127, 231, 255, 0.08)');
+    glow.addColorStop(1, 'rgba(127, 231, 255, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(sx, sy, glowR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(127, 231, 255, 0.35)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, glowR * 0.72, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.save();
     ctx.translate(sx, sy);
     ctx.rotate(ship.angle);
+    // Drawn 1.35x life size (physics radius unchanged) so the silhouette
+    // reads at judge size; flame and hull scale together.
+    ctx.scale(1.35, 1.35);
     if (ship.thrusting) {
       const flame = (ship.boosting ? 26 : 17) + Math.sin(time * 42) * 3.5;
       const grad = ctx.createLinearGradient(-12, 0, -12 - flame, 0);
@@ -651,6 +726,15 @@ export function createRenderer(canvas) {
     ctx.arc(7, 0, 3.4, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
+
+    // For the first ten seconds the ship carries a small name tag, so a new
+    // player (and a judge reading the cover) knows which speck is theirs.
+    // The tag sits 46px above the centre: its pill clears the scaled hull
+    // and glow ring by more than 20px. It steps aside while a scan runs,
+    // because the scan progress box owns that space above the ship.
+    if (mission.state.time < 10 && !mission.state.scanning && mission.state.scanProgress === 0) {
+      labelPill('survey ship', sx, sy - 46, 12, PALETTE.cockpit, 600);
+    }
 
     // Drift readout: a faint velocity whisker so momentum is visible at a glance.
     const speed = shipSpeed(ship);
@@ -706,7 +790,7 @@ export function createRenderer(canvas) {
         ctx.stroke();
         const w = 190;
         const bx = ship.x - cam.x - w / 2;
-        const by = ship.y - cam.y - 44;
+        const by = ship.y - cam.y - 52;
         ctx.fillStyle = 'rgba(7, 11, 20, 0.8)';
         ctx.fillRect(bx - 6, by - 20, w + 12, 34);
         text(`Scanning ${planet.name}`, bx + w / 2, by - 4, 13, PALETTE.teal, 'center', 700);
@@ -721,6 +805,16 @@ export function createRenderer(canvas) {
   function drawWorld(mission, cam, time, mouse) {
     ctx.fillStyle = PALETTE.space;
     ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    // The world lives below the HUD bands. Clipping at the strip's bottom
+    // edge means a planet or rock crossing behind the HUD is occluded
+    // cleanly by the panels instead of leaving a torn fragment showing
+    // through or clinging under the strip. Only the top edge is clipped;
+    // the other three frame edges stay open.
+    const worldTop = LAYOUT.hudHeight + LAYOUT.stripHeight;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, worldTop, VIEW.width, VIEW.height - worldTop);
+    ctx.clip();
     drawStarLayer(mission.sector.starsFar, cam, 0.3, time);
     drawNebulae(mission.sector, cam);
     drawStarLayer(mission.sector.starsNear, cam, 0.58, time);
@@ -731,7 +825,8 @@ export function createRenderer(canvas) {
     for (const planet of mission.sector.planets) drawPlanet(mission, planet, cam, time);
     drawScanFx(mission, cam, time);
     drawShip(mission, cam, time);
-    if (mouse && mouse.inside && mission.state.screen === SCREEN_PLAY) {
+    ctx.restore();
+    if (mouse && mouse.inside && mission.state.screen === SCREEN_PLAY && mouse.y >= worldTop) {
       ctx.strokeStyle = 'rgba(238, 244, 248, 0.55)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
@@ -774,16 +869,25 @@ export function createRenderer(canvas) {
 
     resourceGroup(212, 'Fuel', String(Math.round(state.fuel)), state.fuel / RESOURCES.fuelMax, PALETTE.fuel, state.fuel <= RESOURCES.lowFuelAt, time);
     resourceGroup(452, 'Oxygen', String(Math.round(state.oxygen)), state.oxygen / RESOURCES.oxygenMax, PALETTE.oxygen, state.oxygen <= RESOURCES.lowOxygenAt, time);
-    resourceGroup(692, 'Samples', String(state.samples), state.scannedCount / mission.sector.planets.length, PALETTE.samples, false, time);
+    // The Samples bar fills against the sector's true sample total (the sum
+    // over all ten planets), so the bar and its number tell the same story.
+    const totalSamples = mission.sector.planets.reduce((sum, p) => sum + p.samples, 0);
+    resourceGroup(692, 'Samples', String(state.samples), totalSamples > 0 ? state.samples / totalSamples : 0, PALETTE.samples, false, time);
     resourceGroup(932, 'Hull', String(Math.round(state.hull)), state.hull / RESOURCES.hullMax, PALETTE.hull, state.hull <= 30, time);
 
     text(`Planets ${state.scannedCount}/${mission.sector.planets.length}`, VIEW.width - 16, 30, 17, PALETTE.text, 'right', 700, true);
-    text(state.best > 0 ? `Best score ${state.best}` : 'Survey in progress', VIEW.width - 16, 52, 12.5, PALETTE.muted, 'right', 500);
+    const statusLine =
+      state.screen === SCREEN_DEBRIEF ? 'Survey complete' :
+      state.screen === SCREEN_FAILED ? 'Survey ended' :
+      state.best > 0 ? `Best score ${state.best}` : 'Survey in progress';
+    text(statusLine, VIEW.width - 16, 52, 12.5, PALETTE.muted, 'right', 500);
   }
 
   function drawMissionStrip(mission) {
     const y = LAYOUT.hudHeight;
-    ctx.fillStyle = 'rgba(13, 21, 36, 0.92)';
+    // Opaque, like the HUD band above it: the world is clipped below this
+    // strip, and a translucent fill would let clipped shapes ghost through.
+    ctx.fillStyle = PALETTE.panel;
     ctx.fillRect(0, y, VIEW.width, LAYOUT.stripHeight);
     ctx.fillStyle = PALETTE.edgeSoft;
     ctx.fillRect(0, y + LAYOUT.stripHeight - 1, VIEW.width, 1);
@@ -811,9 +915,17 @@ export function createRenderer(canvas) {
     text(`${mission.state.log.length} entries`, x + w - 14, y + 26, 12.5, PALETTE.muted, 'right', 500, true);
     ctx.fillStyle = PALETTE.edgeSoft;
     ctx.fillRect(x + 14, y + 36, w - 28, 1);
+    // The planet checklist is pinned to the panel's foot; log entries flow
+    // above it and stop before they would crowd it, newest first.
+    const checklistTop = y + h - 118;
+    const entriesBottom = checklistTop - 10;
     const shown = mission.state.log.slice(0, LOG_MAX_SHOWN);
     let cy = y + 58;
+    let drewAny = false;
     shown.forEach((entry, i) => {
+      const lines = wrapLines(entry.text, w - 28, 13, 400).slice(0, 2);
+      const entryHeight = 17 + lines.length * 16 + (entry.samples > 0 ? 17 : 0) + 9;
+      if (cy + entryHeight > entriesBottom) return;
       if (i > 0) {
         ctx.fillStyle = 'rgba(26, 50, 71, 0.8)';
         ctx.fillRect(x + 14, cy - 12, w - 28, 1);
@@ -821,7 +933,6 @@ export function createRenderer(canvas) {
       text(entry.time, x + 14, cy, 12.5, PALETTE.teal, 'left', 600, true);
       if (entry.planetName) text(entry.planetName, x + 76, cy, 14.5, PALETTE.text, 'left', 700);
       cy += 17;
-      const lines = wrapLines(entry.text, w - 28, 13, 400).slice(0, 2);
       for (const line of lines) {
         text(line, x + 14, cy, 13, PALETTE.muted, 'left', 400);
         cy += 16;
@@ -831,10 +942,45 @@ export function createRenderer(canvas) {
         cy += 17;
       }
       cy += 9;
+      drewAny = true;
     });
-    if (shown.length === 0) {
+    if (!drewAny) {
       text('Nothing found yet.', x + 14, cy, 13, PALETTE.muted, 'left', 400);
     }
+    drawPlanetChecklist(mission, x, checklistTop, w);
+  }
+
+  /** Ten-planet checklist under the log: name plus a tick once scanned. */
+  function drawPlanetChecklist(mission, x, top, w) {
+    const planets = mission.sector.planets;
+    ctx.fillStyle = PALETTE.edgeSoft;
+    ctx.fillRect(x + 14, top, w - 28, 1);
+    text('Planet checklist', x + 14, top + 20, 13.5, PALETTE.text, 'left', 700);
+    text(`${mission.state.scannedCount}/${planets.length} scanned`, x + w - 14, top + 20, 12, PALETTE.muted, 'right', 600, true);
+    const colW = (w - 28) / 2;
+    const rows = Math.ceil(planets.length / 2);
+    planets.forEach((planet, i) => {
+      const col = Math.floor(i / rows);
+      const row = i % rows;
+      const cx = x + 14 + col * colW;
+      const cy = top + 40 + row * 17;
+      if (planet.scanned) {
+        // A drawn tick, not a font glyph, so it renders the same everywhere.
+        ctx.strokeStyle = PALETTE.good;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(cx + 1, cy - 4);
+        ctx.lineTo(cx + 4.5, cy - 0.5);
+        ctx.lineTo(cx + 10, cy - 7.5);
+        ctx.stroke();
+        text(planet.name, cx + 15, cy, 12.5, PALETTE.text, 'left', 600);
+      } else {
+        ctx.strokeStyle = planet.revealed ? PALETTE.muted : PALETTE.faint;
+        ctx.lineWidth = 1.1;
+        ctx.strokeRect(cx + 1.5, cy - 8.5, 8, 8);
+        text(planet.name, cx + 15, cy, 12.5, planet.revealed ? PALETTE.muted : PALETTE.faint, 'left', 500);
+      }
+    });
   }
 
   function drawMinimap(mission, time) {
@@ -952,13 +1098,18 @@ export function createRenderer(canvas) {
     if (!prompt) return;
     setFont(15.5, 600);
     const w = ctx.measureText(prompt).width + 36;
-    const x = LAYOUT.shipAnchorX - w / 2;
+    // Centred on the ship anchor, but clamped clear of the minimap on the
+    // left and the log panel on the right so a long prompt never slides
+    // under either panel.
+    const minX = LAYOUT.minimapX + LAYOUT.minimapWidth + 20;
+    const maxX = LAYOUT.logX - 20 - w;
+    const x = Math.max(minX, Math.min(maxX, LAYOUT.shipAnchorX - w / 2));
     const y = VIEW.height - 46;
     ctx.fillStyle = 'rgba(7, 11, 20, 0.85)';
     ctx.fillRect(x, y, w, 32);
     ctx.strokeStyle = 'rgba(63, 208, 201, 0.4)';
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, 31);
-    text(prompt, LAYOUT.shipAnchorX, y + 21, 15.5, PALETTE.text, 'center', 600);
+    text(prompt, x + w / 2, y + 21, 15.5, PALETTE.text, 'center', 600);
   }
 
   function drawDiscoveryCard(mission, time) {
@@ -968,9 +1119,43 @@ export function createRenderer(canvas) {
     const alpha = Math.max(0, Math.min(1, remaining / 0.4));
     const w = 360;
     const h = card.cacheNote ? 116 : 96;
-    // Bottom band, clear of the minimap on the left and the prompt line below.
-    const x = 270;
-    const y = VIEW.height - h - 18;
+    // The card celebrates a planet, so it must never sit on top of it. Four
+    // berths are scored by their clearance from the celebrated planet, the
+    // ship and any revealed cache; the roomiest berth wins, with a small
+    // preference for the bottom band where the card usually lives. Every
+    // berth clears the minimap (ends x 256) and the log panel (starts
+    // x 984) by at least 20px.
+    const cam = lastCam;
+    const keepClear = [];
+    const planet = mission.sector.planets.find((p) => p.name === card.planetName);
+    if (planet) keepClear.push({ x: planet.x - cam.x, y: planet.y - cam.y, r: planet.radius + 46 });
+    keepClear.push({ x: mission.ship.x - cam.x, y: mission.ship.y - cam.y, r: 52 });
+    for (const cache of mission.sector.caches) {
+      if (cache.revealed && !cache.taken) keepClear.push({ x: cache.x - cam.x, y: cache.y - cam.y, r: 58 });
+    }
+    const berths = [
+      { x: 276, y: VIEW.height - h - 18, bonus: 24 },
+      { x: 604, y: VIEW.height - h - 18, bonus: 24 },
+      { x: 276, y: LAYOUT.hudHeight + LAYOUT.stripHeight + 20, bonus: 0 },
+      { x: 604, y: LAYOUT.hudHeight + LAYOUT.stripHeight + 20, bonus: 0 },
+    ];
+    let best = berths[0];
+    let bestScore = -Infinity;
+    for (const berth of berths) {
+      let clearance = Infinity;
+      for (const spot of keepClear) {
+        const dx = Math.max(berth.x - spot.x, 0, spot.x - (berth.x + w));
+        const dy = Math.max(berth.y - spot.y, 0, spot.y - (berth.y + h));
+        clearance = Math.min(clearance, Math.hypot(dx, dy) - spot.r);
+      }
+      const score = clearance + berth.bonus;
+      if (score > bestScore) {
+        bestScore = score;
+        best = berth;
+      }
+    }
+    const x = best.x;
+    const y = best.y;
     ctx.globalAlpha = alpha;
     panel(x, y, w, h, 'rgba(13, 21, 36, 0.96)', PALETTE.amber);
     text(card.samples > 0 ? 'Discovery' : 'Fuel cache', x + 18, y + 26, 13, PALETTE.teal, 'left', 700);
@@ -1030,7 +1215,7 @@ export function createRenderer(canvas) {
       'Each scan banks samples and writes a log entry.',
       'Far planets pay more samples, but cost more fuel.',
       'Scans can reveal fuel caches. Use them or limp home.',
-      'Dock at Homeport to end the survey and score.',
+      'Dock at Homeport after a scan to end the survey.',
       'Asteroid fields slow you down. Hard hits cost hull.',
     ];
     for (const line of missionLines) {
@@ -1080,7 +1265,7 @@ export function createRenderer(canvas) {
     });
 
     const ruleY = y + h - 108;
-    text('Fuel burns when you thrust. Oxygen drains the whole mission. Empty tanks end the run.', VIEW.width / 2, ruleY, 14.5, PALETTE.text, 'center', 500);
+    text('Fuel burns when you thrust. Oxygen drains the whole mission. An empty tank leaves you drifting.', VIEW.width / 2, ruleY, 14.5, PALETTE.text, 'center', 500);
     if (mission.state.best > 0) {
       text(`Best survey so far: ${mission.state.best}`, VIEW.width / 2, ruleY + 24, 13.5, PALETTE.muted, 'center', 500, true);
     }
@@ -1181,6 +1366,13 @@ export function createRenderer(canvas) {
       drawTitle(mission, ui.mouse);
       return;
     }
+    if (screen === SCREEN_DEBRIEF || screen === SCREEN_FAILED) {
+      // The end panel stands alone over the dimmed world. Drawing the HUD,
+      // strip, log and minimap behind it left half-cut text peeking around
+      // the panel edges, which read as a broken layout.
+      drawEndScreen(mission, ui.mouse, screen === SCREEN_FAILED);
+      return;
+    }
     drawHud(mission, time);
     drawMissionStrip(mission);
     drawDiscoveryLog(mission);
@@ -1188,8 +1380,6 @@ export function createRenderer(canvas) {
     drawPrompt(mission);
     drawDiscoveryCard(mission, time);
     if (screen === SCREEN_PAUSED) drawPaused(ui.mouse);
-    else if (screen === SCREEN_DEBRIEF) drawEndScreen(mission, ui.mouse, false);
-    else if (screen === SCREEN_FAILED) drawEndScreen(mission, ui.mouse, true);
     void SCREEN_PLAY;
   }
 

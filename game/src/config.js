@@ -18,7 +18,9 @@ export const LAYOUT = {
   logX: 984,
   logY: 116,
   logWidth: 280,
-  logHeight: 444,
+  // Tall enough for the newest log entries plus the planet checklist pinned
+  // under them, with the panel ending well above the prompt bar.
+  logHeight: 528,
   minimapX: 16,
   minimapY: 524,
   minimapWidth: 240,
@@ -49,6 +51,9 @@ export const RESOURCES = {
   cacheFuel: 35,
   lowFuelAt: 25,
   lowOxygenAt: 25,
+  // Below this speed an empty tank ends the run; above it the ship still
+  // coasts on momentum and may reach a cache or Homeport.
+  driftFailSpeed: 40,
 };
 
 export const SCAN = {

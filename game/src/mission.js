@@ -172,15 +172,21 @@ export function createMission(random) {
     if (state.screen !== SCREEN_PLAY) return events;
     state.time += dt;
 
-    const fuelBefore = state.fuel;
-    const burned = stepShip(ship, sector, dt, input.thrustX, input.thrustY, input.boost, random);
+    // An empty tank means no thrust, but momentum still counts: the ship
+    // coasts on its drift and can still reach a cache or Homeport. The run
+    // only ends once the drift itself dies below the drifting threshold.
+    const canThrust = state.fuel > 0;
+    const burned = stepShip(
+      ship,
+      sector,
+      dt,
+      canThrust ? input.thrustX : 0,
+      canThrust ? input.thrustY : 0,
+      canThrust && input.boost,
+      random,
+    );
     state.fuel = Math.max(0, state.fuel - burned);
-    if (state.fuel <= 0 && fuelBefore > 0) {
-      fail('The tanks ran dry and the ship drifted silent.');
-      return events | EVENT_FAILED;
-    }
-    if (state.fuel <= 0) {
-      // No fuel means no thrust: the ship only drifts, and the mission is over.
+    if (state.fuel <= 0 && shipSpeed(ship) < RESOURCES.driftFailSpeed) {
       fail('The tanks ran dry and the ship drifted silent.');
       return events | EVENT_FAILED;
     }
@@ -216,7 +222,10 @@ export function createMission(random) {
     }
 
     // Scanning: hold the scan key inside range; progress decays when released.
+    // Progress belongs to one planet: switching targets starts it over, so a
+    // half-finished scan cannot be banked and spent on the next planet.
     const scannable = nearestScannable();
+    if (scannable !== state.scanPlanet) state.scanProgress = 0;
     state.scanPlanet = scannable;
     if (scannable && input.scan) {
       if (state.scanProgress === 0) events |= EVENT_SCAN_START;
@@ -251,9 +260,13 @@ export function createMission(random) {
       }
     }
 
-    // Docking at Homeport ends the mission, but only at a gentle speed.
+    // Docking at Homeport ends the mission, but only at a gentle speed and
+    // only once the survey has something to bring home: at least one planet
+    // scanned. The ship spawns inside dock range, so without this gate a
+    // held scan key would end the run seconds after launch.
     const homeDist = distanceTo(sector.homeport.x, sector.homeport.y);
-    if (homeDist <= DOCK.range && shipSpeed(ship) <= DOCK.maxSpeed && input.dock && state.time > 2) {
+    const dockOpen = state.scannedCount > 0;
+    if (homeDist <= DOCK.range && shipSpeed(ship) <= DOCK.maxSpeed && input.dock && dockOpen) {
       state.dockProgress += dt / DOCK.seconds;
       if (state.dockProgress >= 1) {
         state.dockProgress = 0;
@@ -286,13 +299,20 @@ export function createMission(random) {
   function currentPrompt() {
     if (state.screen !== SCREEN_PLAY) return '';
     const homeDist = distanceTo(sector.homeport.x, sector.homeport.y);
-    if (homeDist <= DOCK.range && state.time > 2) {
+    if (homeDist <= DOCK.range) {
+      if (state.scannedCount === 0) {
+        return 'Docking opens after your first scan. Click a planet to set a course.';
+      }
       if (shipSpeed(ship) > DOCK.maxSpeed) return 'Slow down to dock at Homeport.';
       return 'Hold E to dock and end the survey.';
     }
     if (state.scanPlanet) {
       if (state.scanning) return `Scanning ${state.scanPlanet.name}... hold steady.`;
+      if (state.fuel <= 0) return `Tank empty, drifting. Hold E to scan ${state.scanPlanet.name} on the way past.`;
       return `Hold E to scan ${state.scanPlanet.name}.`;
+    }
+    if (state.fuel <= 0) {
+      return 'Tank empty: drifting on momentum. Reach a cache or Homeport.';
     }
     if (state.fuel <= RESOURCES.lowFuelAt) {
       const cache = sector.caches.find((c) => c.revealed && !c.taken);

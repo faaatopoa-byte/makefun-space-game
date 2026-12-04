@@ -114,8 +114,10 @@ function runGame() {
     announce('Survey started. Scan planets and bring samples home to Homeport.');
   }
 
-  function finishMission() {
-    if (mission.state.score > mission.state.best) {
+  function finishMission(recordBest) {
+    // Only a survey brought home can set the best score; a failed run keeps
+    // its score on its own end screen but does not overwrite the record.
+    if (recordBest && mission.state.score > mission.state.best) {
       mission.state.best = mission.state.score;
       saveBest(mission.state.best);
     }
@@ -134,7 +136,17 @@ function runGame() {
         continue;
       }
       if (mission.state.screen !== SCREEN_PLAY) continue;
-      if (click.x >= LAYOUT.logX && click.y >= LAYOUT.logY) continue;
+      // Only the drawn panels swallow clicks: the HUD bands, the discovery
+      // log panel and the minimap. The open space below the log panel stays
+      // clickable, so a planet visible in the lower right can be coursed.
+      const inLogPanel =
+        click.x >= LAYOUT.logX && click.x <= LAYOUT.logX + LAYOUT.logWidth &&
+        click.y >= LAYOUT.logY && click.y <= LAYOUT.logY + LAYOUT.logHeight;
+      const inMinimap =
+        click.x >= LAYOUT.minimapX && click.x <= LAYOUT.minimapX + LAYOUT.minimapWidth &&
+        click.y >= LAYOUT.minimapY && click.y <= LAYOUT.minimapY + LAYOUT.minimapHeight;
+      const inHudBands = click.y < LAYOUT.hudHeight + LAYOUT.stripHeight;
+      if (inLogPanel || inMinimap || inHudBands) continue;
       const target = pickCourseTarget(click);
       if (target) {
         mission.setTarget(target);
@@ -179,12 +191,12 @@ function runGame() {
     }
     if (events & EVENT_DOCKED) {
       audio.playDock();
-      finishMission();
+      finishMission(true);
       announce(`Docked. Survey score ${mission.state.score}.`);
     }
     if (events & EVENT_FAILED) {
       audio.playFail();
-      finishMission();
+      finishMission(false);
       announce(mission.state.failReason);
     }
   }

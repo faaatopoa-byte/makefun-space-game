@@ -125,9 +125,11 @@ function stageDiscovery(mission) {
   const anhara = planetByName(mission, 'Anhara');
   mission.setTarget({ kind: 'planet', ref: anhara });
   // Scan Anhara from its north-east side so the revealed cache sits in frame
-  // and the ship stays clear of the planet's name label.
+  // and the ship stays clear of the planet's name label. The hover sits a
+  // little lower than the planet's shoulder, which also keeps the seeded
+  // asteroid north of Anhara out of the HUD band in the captured frame.
   const hoverX = anhara.x + 130;
-  const hoverY = anhara.y - 150;
+  const hoverY = anhara.y - 90;
   flyTo(mission, hoverX, hoverY, 26, { boost: true, stopSpeed: 55 });
   for (let i = 0; i < MAX_STEPS && !anhara.scanned; i += 1) {
     steerToward(mission, hoverX, hoverY, { maxSpeed: 80, scan: true });

@@ -31,8 +31,15 @@ export function createInput(canvas, toLogical) {
     else if (DOWN.has(event.code)) held.down = true;
     else if (LEFT.has(event.code)) held.left = true;
     else if (RIGHT.has(event.code)) held.right = true;
-    else if (SCAN_KEYS.has(event.code)) held.scan = true;
-    else if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') held.boost = true;
+    else if (SCAN_KEYS.has(event.code)) {
+      held.scan = true;
+      // The scan keys double as confirm on the non-play screens (title,
+      // debrief, failed, paused), where a confirm press starts or resumes
+      // the mission. During play the confirm action is ignored, so holding
+      // E or Space to scan and dock is unaffected. Space sits in both sets;
+      // without this line the scan branch would swallow it first.
+      if (!event.repeat) actions |= ACTION_CONFIRM;
+    } else if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') held.boost = true;
     else if (CONFIRM.has(event.code)) {
       if (!event.repeat) actions |= ACTION_CONFIRM;
     } else if (PAUSE.has(event.code)) {
